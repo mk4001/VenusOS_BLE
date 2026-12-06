@@ -61,6 +61,18 @@ class DeviceConfig:
     address: str
     advertisement_key: str
     device_type: str = "battery"
+    # Estimate SoC from the resting voltage if the device sends none itself
+    # (e.g. Smart Battery Sense). Empty = off. Values: see venus_dbus.SOC_CURVES.
+    soc_from_voltage: str = ""
+    # At or above this voltage the battery counts as "charging" (charger, alternator)
+    soc_charge_voltage: float = 13.2
+    # After charging, the voltage must stay below the threshold this long before the curve applies
+    soc_rest_hours: float = 4.0
+    # After this many hours of continuous charging the battery counts as full (0 = never)
+    soc_full_after_charge_hours: float = 24.0
+    # Temperature compensation of the resting voltage in mV/K for the whole 12 V battery,
+    # reference 25 °C: U_25 = U - k * (T - 25). 0 = off. Determine k from resting voltage vs. temperature.
+    soc_temp_coeff_mv_per_k: float = 0.0
 
     @property
     def normalized_address(self) -> str:
@@ -141,7 +153,34 @@ def _parse_device(raw: dict[str, Any]) -> DeviceConfig:
         address=str(raw["address"]).strip(),
         advertisement_key=key,
         device_type=str(raw.get("device_type", "battery")).strip().lower(),
+        soc_from_voltage=_parse_soc_curve(raw),
+        soc_charge_voltage=_parse_float(raw, "soc_charge_voltage", 13.2),
+        soc_rest_hours=_parse_float(raw, "soc_rest_hours", 4.0),
+        soc_full_after_charge_hours=_parse_float(raw, "soc_full_after_charge_hours", 24.0),
+        soc_temp_coeff_mv_per_k=_parse_float(raw, "soc_temp_coeff_mv_per_k", 0.0),
     )
+
+
+def _parse_float(raw: dict[str, Any], key: str, default: float) -> float:
+    # Der eingebaute Mini-TOML-Parser liefert Kommazahlen als Text, tomllib als float.
+    value = raw.get(key, default)
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{key} for {raw['id']} must be a number") from exc
+    if number < 0:
+        raise ValueError(f"{key} for {raw['id']} must not be negative")
+    return number
+
+
+def _parse_soc_curve(raw: dict[str, Any]) -> str:
+    from .venus_dbus import SOC_CURVES
+
+    curve = str(raw.get("soc_from_voltage", "")).strip().lower()
+    if curve and curve not in SOC_CURVES:
+        known = ", ".join(sorted(SOC_CURVES))
+        raise ValueError(f"soc_from_voltage for {raw['id']} must be one of: {known}")
+    return curve
 
 
 def _parse_simple_toml(text: str) -> dict[str, Any]:

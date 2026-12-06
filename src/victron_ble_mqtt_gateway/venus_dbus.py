@@ -11,12 +11,122 @@ from .topics import clean_topic_part, flatten_payload
 
 logger = logging.getLogger(__name__)
 
+# Resting voltage -> SoC, support points (volts, percent), ascending.
+# "lead_acid_12v": BCI values for starter batteries (12 V lead-acid) from
+# Battery University BU-903 "How to Measure State-of-charge", table 3:
+# 12.65 V = 100 %, 12.45 V = 75 %, 12.24 V = 50 %, 12.06 V = 25 %.
+# 0 % at 11.88 V is an ASSUMPTION (25->50 % line extended), not from the source.
+# Only valid for a resting battery (no charge, no load, several hours of rest).
+# Charging and rest time are handled by VoltageSocEstimator; under load the curve reads too low.
+SOC_CURVES: dict[str, tuple[tuple[float, float], ...]] = {
+    "lead_acid_12v": (
+        (11.88, 0.0),
+        (12.06, 25.0),
+        (12.24, 50.0),
+        (12.45, 75.0),
+        (12.65, 100.0),
+    ),
+}
+
+
+def soc_from_voltage(voltage: float, curve: str) -> Optional[float]:
+    points = SOC_CURVES.get(curve)
+    if not points:
+        return None
+    if voltage <= points[0][0]:
+        return points[0][1]
+    if voltage >= points[-1][0]:
+        return points[-1][1]
+    for (v0, s0), (v1, s1) in zip(points, points[1:]):
+        if v0 <= voltage <= v1:
+            return s0 + (s1 - s0) * (voltage - v0) / (v1 - v0)
+    return None
+
+
+class VoltageSocEstimator:
+    """SoC from voltage, with detection of charging and rest time.
+
+    charging:  voltage >= charge_voltage (charger, maintenance charger, alternator).
+               The last resting value is held; after full_after_charge_s of
+               continuous charging the battery counts as full (100 %).
+    settling:  below charge_voltage after charging, but for less than rest_s.
+               Surface charge still raises the voltage -> last value is kept.
+    rest:      at least rest_s below charge_voltage -> curve.
+    For the first value after start the history is unknown: if it is below
+    charge_voltage, the curve is used right away (ASSUMPTION: battery is resting).
+    temp_coeff_v_per_k: optional temperature compensation of the resting voltage to
+    25 °C (curve only, not charge detection); 0 = off.
+    """
+
+    def __init__(
+        self,
+        curve: str,
+        charge_voltage: float = 13.2,
+        rest_s: float = 4 * 3600,
+        full_after_charge_s: float = 24 * 3600,
+        clock: Any = time.monotonic,
+        temp_coeff_v_per_k: float = 0.0,
+    ) -> None:
+        self.curve = curve
+        self.temp_coeff_v_per_k = temp_coeff_v_per_k
+        self.charge_voltage = charge_voltage
+        self.rest_s = rest_s
+        self.full_after_charge_s = full_after_charge_s
+        self.clock = clock
+        self.state = "start"
+        self.soc: Optional[float] = None
+        self._charge_since: Optional[float] = None
+        self._below_since: Optional[float] = None
+
+    def compensate(self, voltage: float, temperature: Optional[float]) -> float:
+        if not self.temp_coeff_v_per_k or temperature is None:
+            return voltage
+        return voltage - self.temp_coeff_v_per_k * (temperature - 25.0)
+
+    def update(self, voltage: float, temperature: Optional[float] = None) -> Optional[float]:
+        now = self.clock()
+        if voltage >= self.charge_voltage:
+            self._below_since = None
+            if self._charge_since is None:
+                self._charge_since = now
+            if self.full_after_charge_s > 0 and now - self._charge_since >= self.full_after_charge_s:
+                self.soc = 100.0
+            self._set_state("charging")
+            return self.soc
+
+        self._charge_since = None
+        if self._below_since is None:
+            first = self.state == "start"
+            self._below_since = now - self.rest_s if first else now
+        if now - self._below_since >= self.rest_s:
+            self.soc = soc_from_voltage(self.compensate(voltage, temperature), self.curve)
+            self._set_state("rest")
+        else:
+            self._set_state("settling")
+        return self.soc
+
+    def _set_state(self, state: str) -> None:
+        if state != self.state:
+            logger.info("SoC estimate (%s): %s -> %s, soc=%s", self.curve, self.state, state, self.soc)
+            self.state = state
+
 
 class VenusDbusBridge:
     def __init__(self, config: AppConfig) -> None:
         self.config = config
         self.devices_by_address = {device.normalized_address: device for device in config.devices}
         self.services_by_address: dict[str, Any] = {}
+        self.soc_estimators: dict[str, VoltageSocEstimator] = {
+            device.normalized_address: VoltageSocEstimator(
+                device.soc_from_voltage,
+                charge_voltage=device.soc_charge_voltage,
+                rest_s=device.soc_rest_hours * 3600,
+                full_after_charge_s=device.soc_full_after_charge_hours * 3600,
+                temp_coeff_v_per_k=getattr(device, "soc_temp_coeff_mv_per_k", 0.0) / 1000.0,
+            )
+            for device in config.devices
+            if getattr(device, "soc_from_voltage", "")
+        }
         self.last_seen_by_address: dict[str, float] = {}
         self.mainloop: Any = None
         self.thread: Optional[threading.Thread] = None
@@ -189,12 +299,12 @@ class VenusDbusBridge:
         elif device_type == "charger":
             self._update_ac_charger_service(service, flat)
         else:
-            self._update_battery_monitor_service(service, flat)
+            self._update_battery_monitor_service(service, flat, self.soc_estimators.get(address))
 
         service["/Connected"] = 1
         return False
 
-    def _update_battery_monitor_service(self, service: Any, flat: dict[str, Any]) -> None:
+    def _update_battery_monitor_service(self, service: Any, flat: dict[str, Any], soc_estimator: Optional[VoltageSocEstimator] = None) -> None:
         voltage = _first_number(flat, "voltage", "battery_voltage", "dc_0_voltage")
         current = _first_number(flat, "current", "battery_current", "dc_0_current")
         power = _first_number(flat, "power", "battery_power", "dc_0_power")
@@ -203,6 +313,8 @@ class VenusDbusBridge:
 
         if power is None and voltage is not None and current is not None:
             power = voltage * current
+        if soc is None and soc_estimator is not None and voltage is not None:
+            soc = soc_estimator.update(voltage, temperature)
 
         logger.info("Battery values voltage=%s current=%s power=%s soc=%s temperature=%s", voltage, current, power, soc, temperature)
         if voltage is not None:
