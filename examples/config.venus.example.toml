@@ -11,6 +11,9 @@ service_prefix = "com.victronenergy"
 device_instance_start = 42
 product_id = 65535
 connected_timeout_seconds = 180
+# Optional: select the Bluetooth adapter by MAC instead of the fixed hci0 (recommended
+# with several adapters, e.g. when a second USB dongle is used exclusively by another service).
+# adapter_address = "B8:27:EB:00:00:00"
 
 # Battery monitor / SmartShunt / BMV-like monitor.
 [[devices]]

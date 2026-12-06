@@ -30,7 +30,12 @@ async def run(config_path: Path) -> None:
     if config.venus_dbus.enabled:
         from .bluez_scanner import BluezVictronScanner
 
-        scanner = BluezVictronScanner(config.devices, bridge)
+        scanner = BluezVictronScanner(
+            config.devices,
+            bridge,
+            adapter_address=config.venus_dbus.adapter_address or None,
+            adapter_wait_seconds=config.venus_dbus.adapter_wait_seconds,
+        )
     else:
         from bleak.exc import BleakBluetoothNotAvailableError
         from .scanner import VictronMqttScanner

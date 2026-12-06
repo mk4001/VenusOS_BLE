@@ -43,6 +43,12 @@ class VenusDbusConfig:
     device_instance_start: int = 42
     product_id: int = 0xFFFF
     connected_timeout_seconds: int = 180
+    # MAC of the Bluetooth adapter the scanner should use. Empty = /org/bluez/hci0
+    # (previous behaviour). hciX numbers are not stable: the kernel assigns them at boot
+    # in registration order (USB dongle vs. onboard UART).
+    adapter_address: str = ""
+    # How long to wait for the adapter to appear (e.g. onboard UART shows up after USB)
+    adapter_wait_seconds: int = 120
 
 
 @dataclass(frozen=True)
