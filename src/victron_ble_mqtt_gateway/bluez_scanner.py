@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+import time
+from typing import Any, Optional
 
 import dbus
 from dbus.mainloop.glib import DBusGMainLoop
@@ -24,10 +25,19 @@ VICTRON_COMPANY_ID = 0x02E1
 
 
 class BluezVictronScanner:
-    def __init__(self, devices: list[DeviceConfig], bridge: MultiBridge, adapter_path: str = "/org/bluez/hci0") -> None:
+    def __init__(
+        self,
+        devices: list[DeviceConfig],
+        bridge: MultiBridge,
+        adapter_path: str = "/org/bluez/hci0",
+        adapter_address: Optional[str] = None,
+        adapter_wait_seconds: int = 120,
+    ) -> None:
         self.devices = {device.normalized_address: device for device in devices}
         self.bridge = bridge
         self.adapter_path = adapter_path
+        self.adapter_address = adapter_address
+        self.adapter_wait_seconds = adapter_wait_seconds
         self.bus: Any = None
         self.adapter: Any = None
         self.mainloop: Any = None
@@ -37,6 +47,8 @@ class BluezVictronScanner:
     async def start(self) -> None:
         DBusGMainLoop(set_as_default=True)
         self.bus = dbus.SystemBus()
+        if self.adapter_address:
+            self.adapter_path = self._wait_for_adapter(self.adapter_address)
         self.adapter = dbus.Interface(self.bus.get_object(BLUEZ, self.adapter_path), ADAPTER_IFACE)
 
         self.bus.add_signal_receiver(
@@ -82,6 +94,22 @@ class BluezVictronScanner:
         if self.mainloop is not None:
             self.mainloop.quit()
 
+
+    def _wait_for_adapter(self, address: str) -> str:
+        deadline = time.monotonic() + max(0, self.adapter_wait_seconds)
+        while True:
+            try:
+                manager = dbus.Interface(self.bus.get_object(BLUEZ, "/"), OBJECT_MANAGER_IFACE)
+                path = find_adapter_path(manager.GetManagedObjects(), address)
+            except Exception as exc:
+                logger.debug("BlueZ not ready yet: %s", exc)
+                path = None
+            if path:
+                logger.info("Using Bluetooth adapter %s (%s)", path, address)
+                return path
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"Bluetooth adapter {address} not found in BlueZ")
+            time.sleep(2)
 
     def _scan_existing_bluez_devices(self) -> None:
         if self.bus is None:
@@ -159,6 +187,16 @@ class BluezVictronScanner:
                 raise ValueError(f"Could not identify Victron device type for {address}: {raw_data.hex()}")
             self._known_devices[normalized] = device_klass(device_config.advertisement_key)
         return self._known_devices[normalized]
+
+
+def find_adapter_path(objects: dict[Any, Any], address: str) -> Optional[str]:
+    """Return the BlueZ object path of the adapter with the given MAC, if present."""
+    wanted = normalize_ble_address(address)
+    for path, interfaces in objects.items():
+        props = interfaces.get(ADAPTER_IFACE)
+        if props is not None and normalize_ble_address(str(props.get("Address", ""))) == wanted:
+            return str(path)
+    return None
 
 
 def _address_from_props_or_path(props: dict[str, Any], path: str) -> str | None:

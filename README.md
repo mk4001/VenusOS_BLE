@@ -109,6 +109,18 @@ smartcharger  AC charger mapping
 
 Aliases accepted by the code include `dcdc`, `dc_dc`, `solar_charger`, `solarcharger`, `mppt`, `ac_charger`, and `charger`.
 
+### Selecting the Bluetooth adapter
+
+By default the Venus D-Bus scanner uses `/org/bluez/hci0`. On a system with more than one adapter (for example the onboard chip plus a USB dongle used exclusively by another service) the `hciX` numbering is not stable: the kernel assigns it at boot in registration order. Select the adapter by its MAC address instead:
+
+```toml
+[venus_dbus]
+adapter_address = "B8:27:EB:00:00:00"   # MAC of the adapter to use (see `bluetoothctl list`)
+adapter_wait_seconds = 120              # wait this long for the adapter to appear in BlueZ
+```
+
+If `adapter_address` is empty, the previous behaviour (`hci0`) is kept.
+
 ## D-Bus Checks
 
 List services:
