@@ -56,6 +56,10 @@ class VoltageSocEstimator:
     charge_voltage, the curve is used right away (ASSUMPTION: battery is resting).
     temp_coeff_v_per_k: optional temperature compensation of the resting voltage to
     25 °C (curve only, not charge detection); 0 = off.
+    max_gap_s: if two readings are further apart than this (e.g. the sensor was out
+    of range), the charge and rest timers restart, because nothing is known about
+    the gap. Without this, a gap would count as continuous charging or rest.
+    The last SoC is kept. None or 0 = off.
     """
 
     def __init__(
@@ -66,8 +70,10 @@ class VoltageSocEstimator:
         full_after_charge_s: float = 24 * 3600,
         clock: Any = time.monotonic,
         temp_coeff_v_per_k: float = 0.0,
+        max_gap_s: Optional[float] = None,
     ) -> None:
         self.curve = curve
+        self.max_gap_s = max_gap_s
         self.temp_coeff_v_per_k = temp_coeff_v_per_k
         self.charge_voltage = charge_voltage
         self.rest_s = rest_s
@@ -77,6 +83,7 @@ class VoltageSocEstimator:
         self.soc: Optional[float] = None
         self._charge_since: Optional[float] = None
         self._below_since: Optional[float] = None
+        self._last_update: Optional[float] = None
 
     def compensate(self, voltage: float, temperature: Optional[float]) -> float:
         if not self.temp_coeff_v_per_k or temperature is None:
@@ -85,6 +92,14 @@ class VoltageSocEstimator:
 
     def update(self, voltage: float, temperature: Optional[float] = None) -> Optional[float]:
         now = self.clock()
+        if self.max_gap_s and self._last_update is not None and now - self._last_update > self.max_gap_s:
+            logger.info(
+                "SoC estimate (%s): no reading for %.0f s; restarting charge/rest timers",
+                self.curve, now - self._last_update,
+            )
+            self._charge_since = None
+            self._below_since = None
+        self._last_update = now
         if voltage >= self.charge_voltage:
             self._below_since = None
             if self._charge_since is None:
@@ -123,6 +138,7 @@ class VenusDbusBridge:
                 rest_s=device.soc_rest_hours * 3600,
                 full_after_charge_s=device.soc_full_after_charge_hours * 3600,
                 temp_coeff_v_per_k=getattr(device, "soc_temp_coeff_mv_per_k", 0.0) / 1000.0,
+                max_gap_s=max(1, int(config.venus_dbus.connected_timeout_seconds)),
             )
             for device in config.devices
             if getattr(device, "soc_from_voltage", "")

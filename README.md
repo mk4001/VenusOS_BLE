@@ -135,7 +135,7 @@ Curve (linear interpolation between points):
 | 12.06 V | 25 % | same |
 | <= 11.88 V | 0 % | assumption: 25 -> 50 % line extended |
 
-Charge detection: while the voltage is at or above `soc_charge_voltage`, the last resting value is held. After charging, the curve is used again only after `soc_rest_hours` below the threshold, because surface charge raises the voltage. The thresholds and times are assumptions; BU-903 recommends at least 4 hours of rest.
+Charge detection: while the voltage is at or above `soc_charge_voltage`, the last resting value is held. After charging, the curve is used again only after `soc_rest_hours` below the threshold, because surface charge raises the voltage. The thresholds and times are assumptions; BU-903 recommends at least 4 hours of rest. If no reading arrives for longer than `connected_timeout_seconds` (e.g. the sensor was out of range), the charge and rest timers restart, because the gap could hide charging or a load; until then the last SoC is held.
 
 Limits: the estimate is only valid for a resting battery and reads too low under load. Published temperature coefficients for the resting voltage disagree, so `soc_temp_coeff_mv_per_k` defaults to off. A SoC sent by the device itself always takes precedence. Without `soc_from_voltage`, behaviour is unchanged.
 
