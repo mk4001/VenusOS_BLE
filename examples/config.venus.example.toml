@@ -35,6 +35,19 @@ name = "Smart Battery Sense"
 address = "AA:BB:CC:DD:EE:02"
 advertisement_key = "paste-your-32-char-advertisement-key-here"
 device_type = "battery"
+# Optional: estimate SoC from the resting voltage (the Sense sends no SoC).
+# "lead_acid_12v" = 12 V lead-acid / EFB. Only meaningful for a resting battery.
+# soc_from_voltage = "lead_acid_12v"
+# Charge detection (charger, maintenance charger, alternator): at or above this voltage
+# the last resting value is held; after soc_full_after_charge_hours of continuous
+# charging the SoC is set to 100 % (0 = never). After charging, the curve is used
+# again only after soc_rest_hours below the threshold.
+# soc_charge_voltage = 13.2
+# soc_rest_hours = 4
+# soc_full_after_charge_hours = 24
+# Temperature compensation of the resting voltage (mV/K for the whole 12 V battery,
+# reference 25 °C). 0 = off. Published values disagree -> determine it yourself.
+# soc_temp_coeff_mv_per_k = 0
 
 # SmartSolar / MPPT.
 [[devices]]

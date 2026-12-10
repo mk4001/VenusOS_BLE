@@ -109,6 +109,36 @@ smartcharger  AC charger mapping
 
 Aliases accepted by the code include `dcdc`, `dc_dc`, `solar_charger`, `solarcharger`, `mppt`, `ac_charger`, and `charger`.
 
+### Estimated SoC for Smart Battery Sense
+
+The Smart Battery Sense only sends voltage and temperature, so `/Soc` stays empty and the GUI shows `--%`. Optionally, the SoC of a 12 V lead-acid / EFB battery can be estimated from its resting voltage:
+
+```toml
+[[devices]]
+id = "smart_battery_sense"
+# ...
+soc_from_voltage = "lead_acid_12v"
+# optional, defaults shown:
+soc_charge_voltage = 13.2           # >= this voltage counts as charging
+soc_rest_hours = 4                  # rest time after charging before the curve applies
+soc_full_after_charge_hours = 24    # continuous charging -> 100 % (0 = never)
+soc_temp_coeff_mv_per_k = 0         # temperature compensation to 25 °C (0 = off)
+```
+
+Curve (linear interpolation between points):
+
+| Resting voltage | SoC | Source |
+| --- | --- | --- |
+| >= 12.65 V | 100 % | BCI starter battery values, [Battery University BU-903](https://batteryuniversity.com/article/how-to-measure-state-of-charge), table 3 |
+| 12.45 V | 75 % | same |
+| 12.24 V | 50 % | same |
+| 12.06 V | 25 % | same |
+| <= 11.88 V | 0 % | assumption: 25 -> 50 % line extended |
+
+Charge detection: while the voltage is at or above `soc_charge_voltage`, the last resting value is held. After charging, the curve is used again only after `soc_rest_hours` below the threshold, because surface charge raises the voltage. The thresholds and times are assumptions; BU-903 recommends at least 4 hours of rest. If no reading arrives for longer than `connected_timeout_seconds` (e.g. the sensor was out of range), the charge and rest timers restart, because the gap could hide charging or a load; until then the last SoC is held.
+
+Limits: the estimate is only valid for a resting battery and reads too low under load. Published temperature coefficients for the resting voltage disagree, so `soc_temp_coeff_mv_per_k` defaults to off. A SoC sent by the device itself always takes precedence. Without `soc_from_voltage`, behaviour is unchanged.
+
 ## D-Bus Checks
 
 List services:
